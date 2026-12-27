@@ -1,0 +1,22 @@
+sys global-settings {
+    hostname lab-f5-ltm01.example.com
+}
+net self /Common/self_ext {
+    address 203.0.113.20/24
+    vlan /Common/vlan_ext
+}
+auth radius-server /Common/lab_ise {
+    secret SyntheticF5RadiusSecret2026
+    server 10.88.20.11
+}
+ltm pool /Common/pool_web_443 {
+    members {
+        10.88.14.21:443 {
+            address 10.88.14.21
+        }
+    }
+}
+ltm virtual /Common/vs_portal_443 {
+    destination /Common/203.0.113.25:443
+    pool /Common/pool_web_443
+}

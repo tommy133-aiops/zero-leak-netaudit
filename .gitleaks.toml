@@ -1,0 +1,17 @@
+# Repository Gitleaks configuration
+# Strict default scanning across all source, CI, and documentation files.
+# Allowlists ONLY synthetic RFC 5737 / fake test fixtures required to validate secret redaction.
+
+title = "zero-leak-netaudit secret scanning policy"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Exclude local virtualenvs and synthetic test vectors designed to test redaction"
+paths = [
+  '''^\.venv/''',
+  '''^fixtures/golden_vectors\.json$''',
+  '''^tests/test_sanitizer\.py$''',
+  '''__pycache__/''',
+]

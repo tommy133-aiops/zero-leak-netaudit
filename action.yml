@@ -1,0 +1,38 @@
+name: "Zero-Leak NetAudit"
+description: "Run deterministic multi-vendor network compliance auditing and emit SARIF v2.1.0."
+inputs:
+  file:
+    description: "Path to network configuration file to audit."
+    required: true
+  vendor:
+    description: "Vendor override (auto|cisco|huawei|juniper|paloalto|fortigate|f5)."
+    required: false
+    default: "auto"
+  fail-on:
+    description: "Minimum severity to fail CI (none|low|medium|high|critical)."
+    required: false
+    default: "high"
+  sarif-output:
+    description: "Output SARIF v2.1.0 path."
+    required: false
+    default: "zero-leak-netaudit.sarif"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup uv
+      uses: astral-sh/setup-uv@v5
+    - name: Run zero-leak-netaudit
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_FILE: ${{ inputs.file }}
+        INPUT_VENDOR: ${{ inputs.vendor }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_SARIF_OUTPUT: ${{ inputs.sarif-output }}
+      run: |
+        uv run --no-dev --project "$ACTION_PATH" zero-leak-netaudit audit "$INPUT_FILE" \
+          --vendor "$INPUT_VENDOR" \
+          --format sarif \
+          --fail-on "$INPUT_FAIL_ON" \
+          --out "$INPUT_SARIF_OUTPUT"

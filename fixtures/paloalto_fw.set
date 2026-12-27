@@ -1,0 +1,6 @@
+set deviceconfig system hostname LAB-PA-FW01
+set shared ike gateway IKE-DC-PEER authentication pre-shared-key key -AQ==SyntheticPaloKeyHash998877==
+set network interface ethernet ethernet1/1 layer3 ip 203.0.113.14/29
+set network interface ethernet ethernet1/2 layer3 ip 10.90.10.1/24
+set rulebase security rules ALLOW_WEB_ANY from untrust to dmz source any destination 10.90.10.25 application any service any action allow
+set rulebase nat rules WEB_DNAT from untrust to untrust destination 203.0.113.14 destination-translation translated-address 10.90.10.25

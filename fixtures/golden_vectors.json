@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0",
+  "description": "Shared deterministic sanitizer golden vectors (aligned with aiops.tommy133.org Module 01)",
+  "vectors": [
+    {
+      "id": "palo-cli-psk",
+      "input": "set shared ike gateway GW1 authentication pre-shared-key key -AQ==SyntheticVal==",
+      "must_contain": ["<REDACTED_PAN_SECRET>"],
+      "must_not_contain": ["-AQ==SyntheticVal=="]
+    },
+    {
+      "id": "palo-xml-phash",
+      "input": "<entry name=\"admin\"><phash>$1$SyntheticXmlHash</phash></entry>",
+      "must_contain": ["<phash><REDACTED_PAN_XML_SECRET></phash>"],
+      "must_not_contain": ["$1$SyntheticXmlHash"]
+    },
+    {
+      "id": "huawei-irreversible-cipher",
+      "input": "local-user netops password irreversible-cipher $1c$FakeHuaweiHash99$",
+      "must_contain": ["<REDACTED_HUAWEI_SECRET>"],
+      "must_not_contain": ["$1c$FakeHuaweiHash99$"]
+    },
+    {
+      "id": "fortigate-enc-psk",
+      "input": "set psksecret ENC AAAA9xK2mP7qR4sT==",
+      "must_contain": ["<REDACTED_FORTI_SECRET>"],
+      "must_not_contain": ["AAAA9xK2mP7qR4sT=="]
+    },
+    {
+      "id": "juniper-ascii-text",
+      "input": "set security ike policy POL pre-shared-key ascii-text \"$9$FakeJunosSecret\"",
+      "must_contain": ["\"<REDACTED_JUNOS_SECRET>\""],
+      "must_not_contain": ["$9$FakeJunosSecret"]
+    },
+    {
+      "id": "cisco-key-string-7",
+      "input": "key-string 7 0822455D0A1606181C",
+      "must_contain": ["<REDACTED_KEY_STRING>"],
+      "must_not_contain": ["0822455D0A1606181C"]
+    },
+    {
+      "id": "ipv6-skip-timestamp-and-mac",
+      "input": "Log 12:34:56 MAC aa:bb:cc:dd:ee:ff IPv6 fd00:133:110::2 fe80::1 ::1",
+      "must_contain": ["12:34:56", "aa:bb:cc:dd:ee:ff", "2001:db8:1::a", "fe80::1", "::1"],
+      "must_not_contain": ["fd00:133:110::2"]
+    }
+  ]
+}
