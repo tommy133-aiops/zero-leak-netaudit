@@ -21,7 +21,7 @@ Built for **NetDevOps, Network Security, and Guardrailed AIOps** workflows where
 flowchart LR
     A["Raw Multi-Vendor Config\n(Cisco / Huawei / Juniper / PAN-OS / FortiGate / F5)"] --> B["Vendor Detector\n(detector.py)"]
     A --> C["Zero-Leak Sanitizer\n(sanitizer.py)"]
-    B --> D["Deterministic CIS / Zero-Trust Auditor\n(auditor.py: ZLN-001..ZLN-010)"]
+    B --> D["Deterministic CIS / Zero-Trust Auditor\n(auditor.py: ZLN-001..ZLN-014)"]
     C -->|"One-way redacted secrets +\nRFC 5737/6598/3849 topology"| E["Safe for LLM / MCP Agent"]
     C -->|"Local-only reversible map\n(Zero secrets stored)"| F["Boundary-Safe Re-Hydrator"]
     D -->|"Auto-sanitized evidence"| G["Reporters\n(Text / Markdown / JSON / SARIF v2.1.0)"]
@@ -79,6 +79,12 @@ uv run zero-leak-netaudit audit fixtures/cisco_core.cfg \
   --format sarif \
   --fail-on high \
   --out report.sarif
+
+# Batch-audit an entire directory recursively and emit a merged multi-file SARIF report
+uv run zero-leak-netaudit audit fixtures/ \
+  --format sarif \
+  --fail-on critical \
+  --out fleet.sarif
 ```
 
 ### 3. Python SDK
@@ -114,6 +120,10 @@ print(f"Redacted secrets: {san.stats.secrets_redacted} | Score: {report.summary.
 | `ZLN-008` | MEDIUM | Missing NTP synchronization (critical for cross-vendor RCA correlation) |
 | `ZLN-009` | MEDIUM | Shadowed ACL entries & cross-vendor implicit-deny hazards (Cisco IOS vs Huawei VRP) |
 | `ZLN-010` | LOW | Permissive rules missing explicit hit logging |
+| `ZLN-011` | HIGH | F5 BIG-IP weak SSL/TLS ciphers (`SSLv3`/`TLSv1`/`TLSv1.1`/`DEFAULT`) or plaintext HTTP `:80` VS without redirect |
+| `ZLN-012` | MEDIUM | F5 BIG-IP LTM Pool missing explicit health `monitor` |
+| `ZLN-013` | HIGH | Juniper Junos insecure services (`web-management http`, `ftp`, `rlogin`, `finger`) or `ssh root-login allow` |
+| `ZLN-014` | CRITICAL | Juniper Junos overly permissive `any-any` security policy (`source/destination/application any` + `then permit`) |
 
 ---
 

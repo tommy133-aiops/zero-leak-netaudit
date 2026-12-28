@@ -9,9 +9,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from zero_leak_netaudit import __version__
-from zero_leak_netaudit.auditor import audit_network_config
+from zero_leak_netaudit.auditor import audit_directory, audit_network_config
 from zero_leak_netaudit.models import SanitizeMapping, SanitizeOptions, Severity, Vendor
 from zero_leak_netaudit.reporters import (
+    render_batch_json,
+    render_batch_markdown,
+    render_batch_sarif,
+    render_batch_text,
     render_json,
     render_markdown,
     render_sarif,
@@ -113,13 +117,39 @@ def _cmd_rehydrate(args: argparse.Namespace) -> int:
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
-    target, raw = _read_input(args.file)
     vendor = None if args.vendor == "auto" else Vendor(args.vendor)
+    sanitize_ev = not args.no_sanitize_evidence
+
+    if args.file != "-" and Path(args.file).is_dir():
+        batch = audit_directory(
+            args.file,
+            recursive=not args.no_recursive,
+            vendor=vendor,
+            sanitize_evidence=sanitize_ev,
+        )
+        if args.format == "json":
+            rendered = render_batch_json(batch)
+        elif args.format == "markdown":
+            rendered = render_batch_markdown(batch)
+        elif args.format == "sarif":
+            rendered = render_batch_sarif(batch, tool_version=__version__)
+        else:
+            rendered = render_batch_text(batch)
+
+        _write_output(rendered, args.out)
+
+        if args.fail_on != "none":
+            threshold = Severity(args.fail_on).rank
+            if any(f.severity.rank >= threshold for r in batch.reports for f in r.findings):
+                return 2
+        return 0
+
+    target, raw = _read_input(args.file)
     report = audit_network_config(
         raw,
         target=target,
         vendor=vendor,
-        sanitize_evidence=not args.no_sanitize_evidence,
+        sanitize_evidence=sanitize_ev,
     )
 
     if args.format == "json":
@@ -203,7 +233,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_reh.set_defaults(func=_cmd_rehydrate)
 
     p_aud = sub.add_parser("audit", help="Run deterministic CIS & Zero-Trust compliance checks.")
-    p_aud.add_argument("file", help="Path to config file or '-' for stdin.")
+    p_aud.add_argument("file", help="Path to config file, directory, or '-' for stdin.")
+    p_aud.add_argument(
+        "--no-recursive",
+        action="store_true",
+        help="When auditing a directory, scan only top-level config files.",
+    )
     p_aud.add_argument(
         "--vendor",
         default="auto",

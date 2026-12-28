@@ -1,10 +1,11 @@
 """Deterministic multi-vendor network config sanitizer and compliance auditor."""
 
-from zero_leak_netaudit.auditor import audit_network_config
+from zero_leak_netaudit.auditor import audit_directory, audit_network_config
 from zero_leak_netaudit.detector import detect_vendor
 from zero_leak_netaudit.models import (
     AuditReport,
     AuditSummary,
+    BatchAuditReport,
     Finding,
     SanitizeMapping,
     SanitizeOptions,
@@ -14,6 +15,10 @@ from zero_leak_netaudit.models import (
     Vendor,
 )
 from zero_leak_netaudit.reporters import (
+    render_batch_json,
+    render_batch_markdown,
+    render_batch_sarif,
+    render_batch_text,
     render_json,
     render_markdown,
     render_sarif,
@@ -27,6 +32,7 @@ __all__ = [
     "__version__",
     "AuditReport",
     "AuditSummary",
+    "BatchAuditReport",
     "Finding",
     "SanitizeMapping",
     "SanitizeOptions",
@@ -34,9 +40,14 @@ __all__ = [
     "SanitizeStats",
     "Severity",
     "Vendor",
+    "audit_directory",
     "audit_network_config",
     "detect_vendor",
     "rehydrate_text",
+    "render_batch_json",
+    "render_batch_markdown",
+    "render_batch_sarif",
+    "render_batch_text",
     "render_json",
     "render_markdown",
     "render_sarif",

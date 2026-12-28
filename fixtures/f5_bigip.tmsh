@@ -9,12 +9,19 @@ auth radius-server /Common/lab_ise {
     secret SyntheticF5RadiusSecret2026
     server 10.88.20.11
 }
+ltm profile client-ssl /Common/clientssl_legacy {
+    ciphers DEFAULT
+}
 ltm pool /Common/pool_web_443 {
     members {
         10.88.14.21:443 {
             address 10.88.14.21
         }
     }
+}
+ltm virtual /Common/vs_portal_80 {
+    destination /Common/203.0.113.25:80
+    pool /Common/pool_web_443
 }
 ltm virtual /Common/vs_portal_443 {
     destination /Common/203.0.113.25:443
