@@ -127,3 +127,19 @@ class AuditReport(BaseModel):
     evidence_sanitized: bool
     summary: AuditSummary
     findings: list[Finding] = Field(default_factory=list)
+
+
+class BatchAuditReport(BaseModel):
+    """Aggregate compliance report for directory-level multi-file auditing."""
+
+    directory: str
+    files_scanned: int = 0
+    average_score: float = 100.0
+    lowest_score: int = 100
+    total_findings: int = 0
+    critical: int = 0
+    high: int = 0
+    medium: int = 0
+    low: int = 0
+    info: int = 0
+    reports: list[AuditReport] = Field(default_factory=list)

@@ -3,18 +3,35 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Literal
 
 from zero_leak_netaudit.detector import detect_vendor
 from zero_leak_netaudit.models import (
     AuditReport,
     AuditSummary,
+    BatchAuditReport,
     Finding,
     SanitizeOptions,
     Severity,
     Vendor,
 )
 from zero_leak_netaudit.sanitizer import sanitize_network_config
+
+DEFAULT_CONFIG_EXTENSIONS: frozenset[str] = frozenset({".cfg", ".conf", ".set", ".tmsh", ".txt"})
+IGNORED_DIR_NAMES: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        "__pycache__",
+        "node_modules",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+    }
+)
 
 _CLEARTEXT_OR_WEAK_CRED_RE = re.compile(
     r"(?:\b(?:enable\s+password|password\s+(?:0|7)\s+\S+|secret\s+0\s+\S+|key-string\s+7\s+\S+)\b"
@@ -67,6 +84,25 @@ _SYSLOG_RE = re.compile(
 
 _NTP_RE = re.compile(
     r"\b(?:ntp\s+server|ntp-service\s+unicast-server|set\s+system\s+ntp|config\s+system\s+ntp|deviceconfig\s+system\s+ntp-servers|sys\s+ntp)\b",
+    re.IGNORECASE,
+)
+
+_F5_WEAK_TLS_RE = re.compile(
+    r"(?<![!-])\b(?:sslv3|tlsv1(?:[._][01])?(?![._]\d)|tls1_[01])\b"
+    r"|\bno-tlsv1\.2\b",
+    re.IGNORECASE,
+)
+
+_F5_DEFAULT_CIPHER_RE = re.compile(r"^\s*ciphers\s+DEFAULT\s*$", re.IGNORECASE)
+
+_JUNOS_INSECURE_SVC_RE = re.compile(
+    r"\bset\s+system\s+services\s+(?:ftp|rlogin|finger|web-management\s+http(?:\s|$)"
+    r"|ssh\s+root-login\s+allow)\b",
+    re.IGNORECASE,
+)
+
+_JUNOS_POLICY_KEY_RE = re.compile(
+    r"^\s*set\s+security\s+policies\s+(from-zone\s+\S+\s+to-zone\s+\S+\s+policy\s+\S+)\s+(.+)$",
     re.IGNORECASE,
 )
 
@@ -215,6 +251,110 @@ def _check_acl_shadow_and_implicit_deny(
             )
 
     return findings
+
+
+def _check_f5_rules(lines: list[str]) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+    """Detect F5 BIG-IP weak TLS/HTTP virtual servers (ZLN-011) and unmonitored pools (ZLN-012)."""
+    weak_tls_hits: list[tuple[int, str]] = []
+    unmonitored_pools: list[tuple[int, str]] = []
+
+    block_kind: str | None = None
+    block_start = 1
+    block_header = ""
+    brace_depth = 0
+    pool_has_monitor = False
+    vs_has_port80 = False
+    vs_has_redirect = False
+
+    for idx, raw in enumerate(lines, start=1):
+        stripped = raw.strip()
+        low = stripped.lower()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        if _F5_WEAK_TLS_RE.search(stripped) or _F5_DEFAULT_CIPHER_RE.match(stripped):
+            weak_tls_hits.append((idx, stripped))
+
+        if block_kind is None:
+            if low.startswith("ltm pool ") and "{" in stripped:
+                block_kind = "pool"
+                block_start = idx
+                block_header = stripped
+                brace_depth = stripped.count("{") - stripped.count("}")
+                pool_has_monitor = "monitor " in low
+            elif low.startswith("ltm virtual ") and "{" in stripped:
+                block_kind = "virtual"
+                block_start = idx
+                block_header = stripped
+                brace_depth = stripped.count("{") - stripped.count("}")
+                vs_has_port80 = bool(re.search(r":(?:80|http)\b", low))
+                vs_has_redirect = bool(re.search(r"(?:redirect|https|_sys_https_redirect)", low))
+            if block_kind is not None and brace_depth <= 0:
+                if block_kind == "pool" and not pool_has_monitor:
+                    unmonitored_pools.append((block_start, block_header))
+                elif block_kind == "virtual" and vs_has_port80 and not vs_has_redirect:
+                    weak_tls_hits.append((block_start, f"{block_header} (plaintext HTTP :80)"))
+                block_kind = None
+            continue
+
+        brace_depth += stripped.count("{") - stripped.count("}")
+        if block_kind == "pool" and re.match(r"^monitor\s+\S+", low):
+            pool_has_monitor = True
+        elif block_kind == "virtual":
+            if re.search(r":(?:80|http)\b", low):
+                vs_has_port80 = True
+            if re.search(r"(?:redirect|https|_sys_https_redirect)", low):
+                vs_has_redirect = True
+
+        if brace_depth <= 0:
+            if block_kind == "pool" and not pool_has_monitor:
+                unmonitored_pools.append((block_start, block_header))
+            elif block_kind == "virtual" and vs_has_port80 and not vs_has_redirect:
+                weak_tls_hits.append((block_start, f"{block_header} (plaintext HTTP :80)"))
+            block_kind = None
+
+    return weak_tls_hits, unmonitored_pools
+
+
+def _check_juniper_any_any(lines: list[str]) -> list[tuple[int, str]]:
+    """Detect Juniper Junos security policies combining any src, any dst, any app, and permit."""
+    policies: dict[str, dict[str, object]] = {}
+    for idx, raw in enumerate(lines, start=1):
+        m = _JUNOS_POLICY_KEY_RE.match(raw)
+        if not m:
+            continue
+        key = m.group(1).lower()
+        rest = m.group(2).lower()
+        state = policies.setdefault(
+            key,
+            {
+                "line": idx,
+                "label": m.group(1),
+                "src_any": False,
+                "dst_any": False,
+                "app_any": False,
+                "permit": False,
+            },
+        )
+        if re.search(r"\bsource-address\s+any(?:-ipv[46])?\b", rest):
+            state["src_any"] = True
+        if re.search(r"\bdestination-address\s+any(?:-ipv[46])?\b", rest):
+            state["dst_any"] = True
+        if re.search(r"\bapplication\s+any\b", rest):
+            state["app_any"] = True
+        if re.search(r"\bthen\s+permit\b", rest):
+            state["permit"] = True
+
+    hits: list[tuple[int, str]] = []
+    for state in policies.values():
+        if state["src_any"] and state["dst_any"] and state["app_any"] and state["permit"]:
+            hits.append(
+                (
+                    int(str(state["line"])),
+                    f"Junos policy `{state['label']}` permits any -> any (application any)",
+                )
+            )
+    return hits
 
 
 def audit_network_config(
@@ -455,6 +595,83 @@ def audit_network_config(
             )
         )
 
+    # ZLN-011 & ZLN-012: F5 BIG-IP dedicated TLS / HTTP VS and LTM Pool monitor checks
+    if resolved_vendor == Vendor.F5:
+        f5_tls_hits, f5_pool_hits = _check_f5_rules(lines)
+        for line_no, raw_line in f5_tls_hits:
+            findings.append(
+                Finding(
+                    rule_id="ZLN-011",
+                    title="F5 BIG-IP Weak SSL/TLS Profile or Unencrypted HTTP Virtual Server",
+                    severity=Severity.HIGH,
+                    category="cryptography",
+                    vendor=resolved_vendor,
+                    line=line_no,
+                    evidence=_safe_evidence(raw_line, sanitize_evidence),
+                    remediation=(
+                        "Harden client-ssl ciphers (disable SSLv3/TLSv1.0/TLSv1.1 via "
+                        "`!SSLv3:!TLSv1:!TLSv1_1`) and attach `_sys_https_redirect` to HTTP :80 VS."
+                    ),
+                    reference="F5 TLS Hardening Guide / PCI-DSS 4.0 Req 4.2",
+                )
+            )
+        for line_no, raw_line in f5_pool_hits:
+            findings.append(
+                Finding(
+                    rule_id="ZLN-012",
+                    title="F5 BIG-IP LTM Pool Missing Explicit Health Monitor",
+                    severity=Severity.MEDIUM,
+                    category="resilience",
+                    vendor=resolved_vendor,
+                    line=line_no,
+                    evidence=_safe_evidence(raw_line, sanitize_evidence),
+                    remediation=(
+                        "Attach an explicit L4/L7 health monitor (with TLS SNI & expected status "
+                        "string for HTTPS pools) to prevent blackholing traffic to failed backends."
+                    ),
+                    reference="F5 BIG-IP LTM High-Availability Best Practices",
+                )
+            )
+
+    # ZLN-013 & ZLN-014: Juniper Junos dedicated system services and security policy checks
+    if resolved_vendor == Vendor.JUNIPER:
+        for idx, raw_line in enumerate(lines, start=1):
+            stripped = raw_line.strip()
+            if _JUNOS_INSECURE_SVC_RE.search(stripped):
+                findings.append(
+                    Finding(
+                        rule_id="ZLN-013",
+                        title="Juniper Junos Insecure System Service or Direct Root SSH Allowed",
+                        severity=Severity.HIGH,
+                        category="management-plane",
+                        vendor=resolved_vendor,
+                        line=idx,
+                        evidence=_safe_evidence(stripped, sanitize_evidence),
+                        remediation=(
+                            "Disable HTTP/FTP/rlogin/finger services and set "
+                            "`set system services ssh root-login deny` with named AAA accounts."
+                        ),
+                        reference="CIS Juniper Junos OS Benchmark 2.x",
+                    )
+                )
+        for line_no, desc in _check_juniper_any_any(lines):
+            findings.append(
+                Finding(
+                    rule_id="ZLN-014",
+                    title="Juniper Junos Overly Permissive Any-to-Any Security Policy",
+                    severity=Severity.CRITICAL,
+                    category="zero-trust-segmentation",
+                    vendor=resolved_vendor,
+                    line=line_no,
+                    evidence=_safe_evidence(desc, sanitize_evidence),
+                    remediation=(
+                        "Restrict source/destination address-book entries and explicit "
+                        "application objects; attach `log session-close` for audit visibility."
+                    ),
+                    reference="CIS Juniper SRX Benchmark / NIST SP 800-207",
+                )
+            )
+
     # Compute deterministic score & severity counts
     counts = {s: 0 for s in Severity}
     total_penalty = 0
@@ -482,4 +699,65 @@ def audit_network_config(
         evidence_sanitized=sanitize_evidence,
         summary=summary,
         findings=findings,
+    )
+
+
+def audit_directory(
+    root_dir: str | Path,
+    *,
+    recursive: bool = True,
+    extensions: frozenset[str] = DEFAULT_CONFIG_EXTENSIONS,
+    vendor: Vendor | None = None,
+    sanitize_evidence: bool = True,
+) -> BatchAuditReport:
+    """Deterministically audit all supported network config files inside a directory."""
+    base = Path(root_dir)
+    if not base.is_dir():
+        raise NotADirectoryError(f"Expected a directory path, got `{root_dir}`.")
+
+    candidates: list[Path] = []
+    iterator = base.rglob("*") if recursive else base.iterdir()
+    for path in iterator:
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(base).parts
+        if any(part in IGNORED_DIR_NAMES for part in rel_parts[:-1]):
+            continue
+        if path.suffix.lower() not in extensions:
+            continue
+        candidates.append(path)
+
+    candidates.sort(key=lambda p: p.relative_to(base).as_posix())
+
+    reports: list[AuditReport] = []
+    for fp in candidates:
+        rel_target = fp.relative_to(base).as_posix()
+        raw = fp.read_text(encoding="utf-8", errors="replace")
+        reports.append(
+            audit_network_config(
+                raw,
+                target=rel_target,
+                vendor=vendor,
+                sanitize_evidence=sanitize_evidence,
+            )
+        )
+
+    if not reports:
+        return BatchAuditReport(directory=str(base))
+
+    avg_score = round(sum(r.summary.score for r in reports) / len(reports), 1)
+    low_score = min(r.summary.score for r in reports)
+
+    return BatchAuditReport(
+        directory=str(base),
+        files_scanned=len(reports),
+        average_score=avg_score,
+        lowest_score=low_score,
+        total_findings=sum(r.summary.total_findings for r in reports),
+        critical=sum(r.summary.critical for r in reports),
+        high=sum(r.summary.high for r in reports),
+        medium=sum(r.summary.medium for r in reports),
+        low=sum(r.summary.low for r in reports),
+        info=sum(r.summary.info for r in reports),
+        reports=reports,
     )
