@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "zero-leak-netaudit"
-version = "0.1.0"
+version = "0.2.0"
 description = "Deterministic multi-vendor network configuration sanitizer and CIS/Zero-Trust compliance auditor with SARIF CI output."
 readme = "README.md"
 license = { file = "LICENSE" }
