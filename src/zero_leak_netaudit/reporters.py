@@ -81,7 +81,7 @@ def render_markdown(report: AuditReport) -> str:
 def render_sarif(
     report: AuditReport,
     *,
-    tool_version: str = "0.1.0",
+    tool_version: str = "0.2.0",
     artifact_uri: str | None = None,
 ) -> str:
     """Render a SARIF v2.1.0 document compatible with GitHub Code Scanning."""
@@ -206,7 +206,7 @@ def render_batch_markdown(batch: BatchAuditReport) -> str:
     return "\n".join(out)
 
 
-def render_batch_sarif(batch: BatchAuditReport, *, tool_version: str = "0.1.0") -> str:
+def render_batch_sarif(batch: BatchAuditReport, *, tool_version: str = "0.2.0") -> str:
     """Render a merged multi-file SARIF v2.1.0 document for GitHub Code Scanning."""
     rules_by_id: dict[str, dict[str, Any]] = {}
     results: list[dict[str, Any]] = []

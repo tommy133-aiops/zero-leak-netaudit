@@ -26,7 +26,7 @@ from zero_leak_netaudit.reporters import (
 )
 from zero_leak_netaudit.sanitizer import rehydrate_text, sanitize_network_config
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
