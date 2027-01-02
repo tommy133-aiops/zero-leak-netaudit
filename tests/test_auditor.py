@@ -76,6 +76,7 @@ ntp server 10.255.0.11
 router bgp 65001
  neighbor 198.51.100.2 remote-as 64500
  neighbor 198.51.100.2 password 6 SyntheticEncryptedKey
+ neighbor 198.51.100.2 maximum-prefix 1000 80
 !
 line vty 0 4
  transport input ssh

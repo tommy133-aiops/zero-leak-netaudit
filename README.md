@@ -9,7 +9,7 @@
 Built for **NetDevOps, Network Security, and Guardrailed AIOps** workflows where raw production router/firewall configurations must **never** touch an LLM API or leak secrets into CI logs.
 
 - **6 Enterprise Vendors**: Cisco IOS-XE / NX-OS, Huawei VRP, Juniper Junos, Palo Alto PAN-OS (CLI & XML), FortiGate FortiOS, and F5 BIG-IP TMSH.
-- **Zero-Hardware, Zero-LLM Core**: 100% offline deterministic engine with a single runtime dependency (`pydantic`).
+- **Zero-Hardware, Zero-LLM Core**: 100% offline deterministic PEP 561 typed Python SDK (`py.typed`) with a single runtime dependency (`pydantic`).
 - **Topology-Preserving Anonymization**: Redacts credentials one-way while mapping IPv4/IPv6/ASNs into RFC 6598 / RFC 5737 / RFC 3849 / RFC 5398 ranges so L3 peering & subnet semantics stay intact — with boundary-safe local re-hydration.
 - **DevSecOps Ready**: Outputs CLI text, PR Markdown, Pydantic JSON, and **SARIF v2.1.0** (for GitHub Code Scanning) with automatic evidence redaction.
 
@@ -21,7 +21,7 @@ Built for **NetDevOps, Network Security, and Guardrailed AIOps** workflows where
 flowchart LR
     A["Raw Multi-Vendor Config\n(Cisco / Huawei / Juniper / PAN-OS / FortiGate / F5)"] --> B["Vendor Detector\n(detector.py)"]
     A --> C["Zero-Leak Sanitizer\n(sanitizer.py)"]
-    B --> D["Deterministic CIS / Zero-Trust Auditor\n(auditor.py: ZLN-001..ZLN-014)"]
+    B --> D["Deterministic CIS / Zero-Trust Auditor\n(auditor.py: ZLN-001..ZLN-016)"]
     C -->|"One-way redacted secrets +\nRFC 5737/6598/3849 topology"| E["Safe for LLM / MCP Agent"]
     C -->|"Local-only reversible map\n(Zero secrets stored)"| F["Boundary-Safe Re-Hydrator"]
     D -->|"Auto-sanitized evidence"| G["Reporters\n(Text / Markdown / JSON / SARIF v2.1.0)"]
@@ -106,7 +106,7 @@ print(f"Redacted secrets: {san.stats.secrets_redacted} | Score: {report.summary.
 
 ---
 
-## Deterministic Audit Rule Catalog (`v0.1.0`)
+## Deterministic Audit Rule Catalog
 
 | Rule ID | Severity | Focus |
 | :--- | :--- | :--- |
@@ -124,6 +124,8 @@ print(f"Redacted secrets: {san.stats.secrets_redacted} | Score: {report.summary.
 | `ZLN-012` | MEDIUM | F5 BIG-IP LTM Pool missing explicit health `monitor` |
 | `ZLN-013` | HIGH | Juniper Junos insecure services (`web-management http`, `ftp`, `rlogin`, `finger`) or `ssh root-login allow` |
 | `ZLN-014` | CRITICAL | Juniper Junos overly permissive `any-any` security policy (`source/destination/application any` + `then permit`) |
+| `ZLN-015` | HIGH | BGP peering configured without `maximum-prefix` / `route-limit` / `prefix-limit` route-leak protection (RFC 7454) |
+| `ZLN-016` | MEDIUM | Campus access ports (`switchport mode access` / `port link-type access`) missing STP BPDU Guard protection |
 
 ---
 

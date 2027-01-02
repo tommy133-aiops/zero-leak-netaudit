@@ -106,6 +106,35 @@ _JUNOS_POLICY_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 
+_BGP_PEER_RE = re.compile(
+    r"^\s*(?:neighbor\s+\S+\s+remote-as\s+\d+"
+    r"|peer\s+\S+\s+as-number\s+\d+"
+    r"|set\s+protocols\s+bgp\s+group\s+\S+\s+neighbor\s+\S+"
+    r"|set\s+remote-as\s+\d+"
+    r"|set\s+network\s+virtual-router\s+\S+\s+protocol\s+bgp\s+peer-group\s+\S+\s+peer\s+\S+)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+_BGP_PREFIX_LIMIT_RE = re.compile(
+    r"^(?!\s*(?:no|undo|delete)\s).*?\b(?:maximum-prefix|route-limit|prefix-limit\s+maximum|max-prefixes)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+_CISCO_GLOBAL_BPDUGUARD_RE = re.compile(
+    r"^\s*spanning-tree\s+portfast\s+(?:edge\s+)?bpduguard\s+default\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+_HUAWEI_GLOBAL_BPDU_PROT_RE = re.compile(
+    r"^\s*stp\s+bpdu-protection\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+_HUAWEI_GLOBAL_EDGED_DEFAULT_RE = re.compile(
+    r"^\s*stp\s+edged-port\s+default\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
 
 def _safe_evidence(line_text: str, sanitize_evidence: bool) -> str:
     stripped = line_text.strip()
@@ -355,6 +384,113 @@ def _check_juniper_any_any(lines: list[str]) -> list[tuple[int, str]]:
                 )
             )
     return hits
+
+
+def _check_access_port_bpdu_guard(
+    raw_config: str,
+    lines: list[str],
+    vendor: Vendor,
+) -> list[tuple[int, str, str]]:
+    """Detect Cisco/Huawei campus access ports missing STP BPDU Guard protection (ZLN-016)."""
+    if vendor not in {Vendor.CISCO, Vendor.HUAWEI}:
+        return []
+
+    cisco_global_guard = bool(_CISCO_GLOBAL_BPDUGUARD_RE.search(raw_config))
+    huawei_global_bpdu = bool(_HUAWEI_GLOBAL_BPDU_PROT_RE.search(raw_config))
+    huawei_global_edged = bool(_HUAWEI_GLOBAL_EDGED_DEFAULT_RE.search(raw_config))
+
+    findings: list[tuple[int, str, str]] = []
+    in_iface = False
+    iface_line = 1
+    iface_header = ""
+    is_access = False
+    has_cisco_bpduguard = False
+    cisco_bpduguard_disabled = False
+    has_huawei_edged = False
+    huawei_edged_disabled = False
+
+    def _flush() -> None:
+        if not in_iface or not is_access:
+            return
+        if vendor == Vendor.CISCO:
+            protected = has_cisco_bpduguard or (cisco_global_guard and not cisco_bpduguard_disabled)
+            if not protected:
+                findings.append(
+                    (
+                        iface_line,
+                        iface_header,
+                        (
+                            "Enable `spanning-tree bpduguard enable` on access interfaces "
+                            "(or global `spanning-tree portfast bpduguard default` without "
+                            "per-port disable) to shut down ports receiving rogue BPDUs."
+                        ),
+                    )
+                )
+        elif vendor == Vendor.HUAWEI:
+            edged_ok = has_huawei_edged or (huawei_global_edged and not huawei_edged_disabled)
+            if not (huawei_global_bpdu and edged_ok):
+                findings.append(
+                    (
+                        iface_line,
+                        iface_header,
+                        (
+                            "Configure both `stp edged-port enable` on Huawei access ports "
+                            "and global `stp bpdu-protection` to prevent rogue switch L2 loops."
+                        ),
+                    )
+                )
+
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        low = stripped.lower()
+
+        if re.match(r"^interface\s+\S+", low):
+            _flush()
+            in_iface = True
+            iface_line = idx
+            iface_header = stripped
+            is_access = False
+            has_cisco_bpduguard = False
+            cisco_bpduguard_disabled = False
+            has_huawei_edged = False
+            huawei_edged_disabled = False
+            continue
+
+        if in_iface and stripped and not line[0].isspace() and stripped not in {"!", "#"}:
+            _flush()
+            in_iface = False
+            continue
+
+        if not in_iface:
+            continue
+
+        if vendor == Vendor.CISCO:
+            if re.match(r"^switchport\s+mode\s+access\b", low):
+                is_access = True
+            elif re.match(r"^spanning-tree\s+bpduguard\s+enable\b", low):
+                has_cisco_bpduguard = True
+                cisco_bpduguard_disabled = False
+            elif re.match(
+                r"^(?:no\s+spanning-tree\s+bpduguard\s+enable|spanning-tree\s+bpduguard\s+disable)\b",
+                low,
+            ):
+                has_cisco_bpduguard = False
+                cisco_bpduguard_disabled = True
+        elif vendor == Vendor.HUAWEI:
+            if re.match(r"^port\s+link-type\s+access\b", low):
+                is_access = True
+            elif re.match(r"^stp\s+edged-port\s+enable\b", low):
+                has_huawei_edged = True
+                huawei_edged_disabled = False
+            elif re.match(
+                r"^(?:undo\s+stp\s+edged-port\s+enable|stp\s+edged-port\s+disable)\b",
+                low,
+            ):
+                has_huawei_edged = False
+                huawei_edged_disabled = True
+
+    _flush()
+    return findings
 
 
 def audit_network_config(
@@ -671,6 +807,46 @@ def audit_network_config(
                     reference="CIS Juniper SRX Benchmark / NIST SP 800-207",
                 )
             )
+
+    # ZLN-015: BGP peering configured without prefix-limit blast-radius protection
+    bgp_peer_match = _BGP_PEER_RE.search(raw_config)
+    if bgp_peer_match and not _BGP_PREFIX_LIMIT_RE.search(raw_config):
+        bgp_line = raw_config[: bgp_peer_match.start()].count("\n") + 1
+        findings.append(
+            Finding(
+                rule_id="ZLN-015",
+                title="BGP Peering Missing Maximum-Prefix Route-Leak Protection",
+                severity=Severity.HIGH,
+                category="routing-security",
+                vendor=resolved_vendor,
+                line=bgp_line,
+                evidence=_safe_evidence(lines[bgp_line - 1], sanitize_evidence),
+                remediation=(
+                    "Configure explicit BGP prefix limits (`maximum-prefix` on Cisco/FortiGate, "
+                    "`route-limit` on Huawei VRP, `prefix-limit maximum` on Junos) to contain "
+                    "upstream route leaks and prevent control-plane memory exhaustion."
+                ),
+                reference="RFC 7454 Section 8 (BGP Prefix Limit) / MANRS",
+            )
+        )
+
+    # ZLN-016: Campus access ports missing STP BPDU Guard protection
+    for line_no, iface_hdr, remediation in _check_access_port_bpdu_guard(
+        raw_config, lines, resolved_vendor
+    ):
+        findings.append(
+            Finding(
+                rule_id="ZLN-016",
+                title="Campus Access Port Missing STP BPDU Guard Protection",
+                severity=Severity.MEDIUM,
+                category="l2-resilience",
+                vendor=resolved_vendor,
+                line=line_no,
+                evidence=_safe_evidence(iface_hdr, sanitize_evidence),
+                remediation=remediation,
+                reference="Cisco Enterprise Campus L2 Hardening / Huawei STP Security",
+            )
+        )
 
     # Compute deterministic score & severity counts
     counts = {s: 0 for s in Severity}
